@@ -809,8 +809,19 @@ class AiterFp8ChannelExperts(AiterExperts):
 
     _AITER_QUANT_TYPE = AiterQuantType.PER_TOKEN
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        moe_config: FusedMoEConfig,
+        quant_config: FusedMoEQuantConfig,
+        max_num_tokens: int | None = None,
+        num_dispatchers: int | None = None,
+    ):
+        super().__init__(
+            moe_config=moe_config,
+            quant_config=quant_config,
+            max_num_tokens=max_num_tokens,
+            num_dispatchers=num_dispatchers,
+        )
         self._use_tkw1 = self._compute_use_tkw1()
 
     def _compute_use_tkw1(self) -> bool:
@@ -819,13 +830,16 @@ class AiterFp8ChannelExperts(AiterExperts):
         from vllm.platforms.rocm import get_cdna_version
 
         cfg = self.moe_config
+        qcfg = self.quant_config
         par = cfg.moe_parallel_config
         count_free_unquant_dispatch = (
             not par.use_all2all_kernels or par.use_ag_rs_all2all_kernels
-        )
+        ) and not par.use_passthrough_all2all
         return (
             get_cdna_version() in (3, 4)
             and cfg.in_dtype == torch.bfloat16
+            and qcfg.a1_scale is None
+            and qcfg.a2_scale is None
             and cfg.hidden_dim == cfg.hidden_dim_unpadded
             and (
                 cfg.intermediate_size_per_partition

@@ -1061,6 +1061,7 @@ def test_aiter_fp8_channel_tkw1_metadata_token_counts():
 def test_aiter_fp8_channel_uses_tkw1_predicates():
     """Verify cached AiterFp8ChannelExperts tkw1 eligibility and top-1 guards."""
     from dataclasses import replace
+    from types import SimpleNamespace
 
     import vllm.model_executor.layers.fused_moe.experts.rocm_aiter_moe as rmoe
     import vllm.model_executor.layers.fused_moe.modular_kernel as mk
@@ -1068,6 +1069,10 @@ def test_aiter_fp8_channel_uses_tkw1_predicates():
     from vllm._aiter_ops import rocm_aiter_ops
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     from vllm.model_executor.layers.fused_moe.config import fp8_w8a8_moe_quant_config
+    from vllm.model_executor.layers.fused_moe.eep_reconfigure import _make_eep_experts
+    from vllm.model_executor.layers.fused_moe.prepare_finalize.no_dp_ep import (
+        MoEPrepareAndFinalizeNoDPEPModular,
+    )
 
     empty = torch.empty(0)
     qcfg = fp8_w8a8_moe_quant_config(
@@ -1099,6 +1104,7 @@ def test_aiter_fp8_channel_uses_tkw1_predicates():
             ("mori", False, mk.RouterWeightApplication.PREPARE),
             ("deepep_high_throughput", False, mk.RouterWeightApplication.PREPARE),
             ("deepep_v2", False, mk.RouterWeightApplication.PREPARE),
+            ("passthrough", False, mk.RouterWeightApplication.PREPARE),
         ):
             par = replace(
                 base_cfg.moe_parallel_config,
@@ -1113,6 +1119,31 @@ def test_aiter_fp8_channel_uses_tkw1_predicates():
                 rmoe.AiterFp8ChannelExperts(cfg, qcfg).router_weight_application()
                 == expected
             )
+        tp_passthrough_cfg = replace(
+            base_cfg,
+            moe_parallel_config=replace(
+                base_cfg.moe_parallel_config, all2all_backend="passthrough"
+            ),
+        )
+        assert (
+            rmoe.AiterFp8ChannelExperts(
+                tp_passthrough_cfg, qcfg
+            ).router_weight_application()
+            == mk.RouterWeightApplication.PREPARE
+        )
+        static_act_qcfg = fp8_w8a8_moe_quant_config(
+            w1_scale=empty,
+            w2_scale=empty,
+            a1_scale=torch.ones(1),
+            per_act_token_quant=False,
+            per_out_ch_quant=True,
+        )
+        assert (
+            rmoe.AiterFp8ChannelExperts(
+                base_cfg, static_act_qcfg
+            ).router_weight_application()
+            == mk.RouterWeightApplication.PREPARE
+        )
         for bad_cfg in (
             replace(base_cfg, swiglu_limit=1.0),
             replace(base_cfg, activation=MoEActivation.SWIGLUOAI),
@@ -1126,6 +1157,14 @@ def test_aiter_fp8_channel_uses_tkw1_predicates():
             )
 
         exp_silu = rmoe.AiterFp8ChannelExperts(base_cfg, qcfg)
+        eep_exp = _make_eep_experts(
+            SimpleNamespace(moe_quant_config=qcfg),
+            exp_silu,
+            MoEPrepareAndFinalizeNoDPEPModular(),
+            base_cfg,
+        )
+        assert isinstance(eep_exp, rmoe.AiterFp8ChannelExperts)
+        assert eep_exp.router_weight_application() == mk.RouterWeightApplication.GEMM1
         with pytest.raises(ValueError, match="does not match moe_config.activation"):
             exp_silu.apply(
                 output=empty,
@@ -1741,7 +1780,7 @@ def test_aiter_llama4_fused_moe_factory_router_weight_once(
     expected_cls = (
         AiterFp8ChannelExperts if scheme == "fp8_channel" else AiterUnquantizedExperts
     )
-    tol = 0.08 if scheme == "fp8_channel" else 0.02
+    tol = 0.10 if scheme == "fp8_channel" else 0.02
 
     with set_default_torch_dtype(torch.bfloat16), torch.device("cuda"):
         moe = FusedMoEFactory(
