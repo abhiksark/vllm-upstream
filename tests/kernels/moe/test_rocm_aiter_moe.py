@@ -2351,3 +2351,50 @@ def test_aiter_moe_alignment_rule_holds_across_block_m(intermediate, num_tokens)
         intermediate % alignment == 0
     )
     assert _aiter_accepts_intermediate(padded, num_tokens)
+
+
+@pytest.mark.skipif(
+    not on_gfx950() or not is_aiter_found_and_supported(),
+    reason="Requires gfx950 ROCm GPU with AITER MXFP4 support",
+)
+def test_aiter_mxfp4_unsorted_routes_negative_padding_with_bias():
+    """Small non-EP MXFP4 decode (`M * topk <= E`) with `bias1` must tolerate `-1`."""
+    from vllm.model_executor.layers.fused_moe.activation import MoEActivation
+    from vllm.model_executor.layers.fused_moe.experts.rocm_aiter_moe import (
+        AiterQuantType,
+        mxfp4_w4a16_extra_kwargs,
+        rocm_aiter_fused_experts,
+    )
+
+    _assert_aiter_supported()
+    case = _make_aiter_mxfp4_moe_case(
+        num_tokens=2,
+        hidden_dim=512,
+        intermediate_dim=1024,
+        num_experts=8,
+        topk=2,
+        seed=17,
+    )
+    bias1 = torch.zeros(
+        (8, case.w1_kernel.shape[1]), dtype=torch.float32, device="cuda"
+    )
+    topk_ids = case.topk_ids.clone()
+    topk_weights = case.topk_weights.clone()
+    topk_ids[1] = -1
+    topk_weights[1] = 0.0
+    out = rocm_aiter_fused_experts(
+        hidden_states=case.hidden_states,
+        w1=case.w1_kernel,
+        w2=case.w2_kernel,
+        topk_weights=topk_weights,
+        topk_ids=topk_ids,
+        activation=MoEActivation.SWIGLUOAI,
+        quant_config=case.quant_config,
+        moe_config=case.moe_config,
+        quant_type=AiterQuantType.BLOCK_1X32,
+        expert_mask=None,
+        bias1=bias1,
+        **mxfp4_w4a16_extra_kwargs(case.quant_config, case.moe_config),
+    )
+    assert torch.isfinite(out).all()
+    assert torch.all(out[1] == 0)

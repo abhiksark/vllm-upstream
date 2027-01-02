@@ -347,3 +347,60 @@ def test_zero_expert_slot_keeps_expert_zero(moe_backend, zero_expert_moe, num_to
 
     expected = real_output.float() + weights[:, 1:] * hidden_states.float()
     torch.testing.assert_close(output.float(), expected, atol=0.05, rtol=0.02)
+
+
+def test_zero_expert_moe_skips_padded_rows(zero_expert_moe):
+    """Padded rows (including strided `is_padding` views) must not load NaN inputs."""
+    from vllm.model_executor.layers.fused_moe.fused_moe import (
+        zero_experts_compute_triton,
+    )
+
+    layer, vllm_config = zero_expert_moe
+    with torch.no_grad():
+        for param in layer.parameters():
+            if param.dtype.is_floating_point:
+                param.normal_(0, 0.01)
+    hidden_states = torch.ones(
+        3, layer.routed_experts.hidden_size, dtype=torch.bfloat16, device="cuda"
+    )
+    hidden_states[1:] = float("nan")
+    router_logits = torch.full((3, 5), -20.0, device="cuda")
+    router_logits[:, 4] = 10.0
+    is_padding = torch.tensor([False, True, True], device="cuda")
+
+    with (
+        set_current_vllm_config(vllm_config),
+        set_forward_context(None, vllm_config),
+    ):
+        get_forward_context().all_moe_layers = None
+        ref_first = layer.forward(hidden_states[:1], router_logits[:1])
+
+    with (
+        set_current_vllm_config(vllm_config),
+        set_forward_context(None, vllm_config, is_padding=is_padding),
+    ):
+        get_forward_context().all_moe_layers = None
+        layer.router.select_experts(hidden_states, router_logits)
+        routed_zero_out = layer.router.zero_expert_output
+        output = layer.forward(hidden_states, router_logits)
+
+    assert routed_zero_out is not None
+    assert (routed_zero_out[1:] == 0).all()
+    assert torch.isfinite(output).all()
+    torch.testing.assert_close(output[:1], ref_first, atol=1e-3, rtol=1e-3)
+
+    strided_pad = torch.tensor([False, False, True, False, True, False], device="cuda")[
+        ::2
+    ]
+    zero_out = zero_experts_compute_triton(
+        expert_indices=torch.tensor(
+            [[4, 0], [4, 0], [4, 0]], dtype=torch.int32, device="cuda"
+        ),
+        expert_scales=torch.full((3, 2), 0.5, device="cuda"),
+        num_experts=4,
+        zero_expert_type="identity",
+        hidden_states=hidden_states,
+        is_padding=strided_pad,
+    )
+    assert torch.isfinite(zero_out).all()
+    assert torch.all(zero_out[0] == 0.5) and torch.all(zero_out[1:] == 0)

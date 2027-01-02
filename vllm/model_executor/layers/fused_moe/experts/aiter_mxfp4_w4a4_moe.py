@@ -396,6 +396,8 @@ def _aiter_ep_sort(
         n_gates,
         expt_data_bufs,
     )
+    # ep_sort_routing buckets negative padding IDs (-1) onto local expert 0.
+    gate_valid = (gate_valid.bool() & (topk_ids.reshape(-1) >= 0)).to(gate_valid.dtype)
     hist = hist[:num_local_experts]
     expt_data = ExptData(hist, *expt_data_bufs[:3])
     routing_data = RoutingData(

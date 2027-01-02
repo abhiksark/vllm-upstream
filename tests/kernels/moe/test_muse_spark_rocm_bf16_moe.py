@@ -422,6 +422,33 @@ def test_post_expert_norm_precedes_router_weight_and_topk_reduce() -> None:
     assert not torch.allclose(actual.float(), wrong_order)
 
 
+def test_negative_padding_ids_masked_on_last_ep_rank() -> None:
+    """`-1` padding IDs must not wrap `expert_map[-1]` onto the last EP rank."""
+    routed = torch.tensor(
+        [
+            [[1.0, 2.0, 3.0, 4.0], [float("nan")] * 4],
+            [[float("nan")] * 4, [float("nan")] * 4],
+        ],
+        dtype=torch.bfloat16,
+    )
+    weights = torch.tensor([[1.0, 0.0], [0.0, 0.0]])
+    ids = torch.tensor([[2, -1], [-1, -1]], dtype=torch.int32)
+    expert_map = torch.tensor([-1, -1, 0, 1], dtype=torch.int32)
+    reducer = MuseSparkTopKWeightAndReduce(
+        _rms_norm,
+        pre_norm_all_reduce=False,
+        take_route_expert_map=lambda: expert_map,
+    )
+    actual = reducer.apply(None, routed.clone(), weights, ids, False)
+    assert torch.isfinite(actual).all()
+    assert (actual[1] == 0).all()
+
+    no_ep_reducer = MuseSparkTopKWeightAndReduce(_rms_norm, pre_norm_all_reduce=False)
+    no_ep_actual = no_ep_reducer.apply(None, routed.clone(), weights, ids, False)
+    assert torch.isfinite(no_ep_actual).all()
+    assert (no_ep_actual[1] == 0).all()
+
+
 def test_tp_partial_routes_are_reduced_before_norm(monkeypatch) -> None:
     routed = torch.tensor([[[1.0, 2.0], [3.0, 5.0]]], dtype=torch.bfloat16)
     peer = torch.tensor([[[7.0, 11.0], [13.0, 17.0]]], dtype=torch.float32)

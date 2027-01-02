@@ -247,12 +247,16 @@ class MuseSparkTopKWeightAndReduce(mk.TopKWeightAndReduce):
                 "Muse Spark MoE output has shape "
                 f"{tuple(output.shape)}, expected {(num_tokens, hidden_dim)}."
             )
-        if expert_map is not None and (
-            self.pre_norm_all_reduce or self.fused_norm is None
-        ):
-            # Only the fused finalize masks unwritten non-local routes itself.
-            routed.masked_fill_((expert_map[topk_ids.long()] < 0).unsqueeze(-1), 0)
+        if self.pre_norm_all_reduce or self.fused_norm is None:
+            # Only the fused finalize masks unwritten non-local/padded routes itself.
+            skipped = topk_ids < 0
+            if expert_map is not None:
+                skipped = skipped | (expert_map[topk_ids.clamp(min=0).long()] < 0)
+            routed.masked_fill_(skipped.unsqueeze(-1), 0)
             expert_map = None
+            pass_topk_ids = False
+        else:
+            pass_topk_ids = True
 
         if _token_sharded_output and self.pre_norm_all_reduce:
             if self.fused_norm is None or routed.dtype != self.reduce_dtype:
@@ -309,7 +313,7 @@ class MuseSparkTopKWeightAndReduce(mk.TopKWeightAndReduce):
                     self.fused_norm.fused_gain_center,
                     self.fused_norm.applies_weight_before_norm,
                     output[tail:end],
-                    topk_ids=None if expert_map is None else topk_ids[tail:end],
+                    topk_ids=topk_ids[tail:end] if pass_topk_ids else None,
                     expert_map=expert_map,
                 )
                 continue
@@ -769,12 +773,15 @@ class MuseSparkAiterW4A4Experts(MuseSparkAiterMxfp4Experts):
                 .contiguous()
             )
         num_routes = num_tokens * top_k
+        flat_ids = topk_ids.reshape(num_routes, 1).long()
         one_hot_logits = torch.zeros(
             (num_routes, global_num_experts),
             dtype=torch.bfloat16,
             device=topk_ids.device,
         )
-        one_hot_logits.scatter_(1, topk_ids.reshape(num_routes, 1).long(), 1.0)
+        one_hot_logits.scatter_(
+            1, flat_ids.clamp(min=0), (flat_ids >= 0).to(torch.bfloat16)
+        )
 
         moe_config = self.moe_config
         assert moe_config.intermediate_size_per_partition_unpadded is not None

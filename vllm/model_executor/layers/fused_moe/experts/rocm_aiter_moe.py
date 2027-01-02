@@ -138,7 +138,13 @@ def localize_fused_shared_expert_ids(topk_ids: torch.Tensor) -> torch.Tensor:
         f"AITER topK meta data supports {meta_ids.shape[0]} rows, "
         f"but the dispatch gathered {rows}."
     )
-    topk_ids[:, -cols:] = meta_ids[:rows, -cols:]
+    local_shared_ids = meta_ids[:rows, -cols:]
+    if topk_ids.shape[1] > cols:
+        is_padded = (topk_ids[:, :-cols] < 0).all(dim=1, keepdim=True)
+        local_shared_ids = torch.where(
+            is_padded, meta_ids[:rows, -1:], local_shared_ids
+        )
+    topk_ids[:, -cols:] = local_shared_ids
     return topk_ids
 
 
@@ -437,6 +443,17 @@ def rocm_aiter_fused_experts(
     # All AITER Fused MoE kernels are expecting the following datatypes
     topk_weights = topk_weights.to(torch.float32)
     topk_ids = topk_ids.to(torch.int32)
+    if (
+        expert_mask is None
+        and num_local_tokens is None
+        and quant_type == AiterQuantType.BLOCK_1X32
+        and topk_ids.numel() <= w1.shape[0]
+    ):
+        # AITER 0.1.33's `unsorted_routes` passes `topk_ids` directly as expert
+        # offsets into stage-1 MXFP4 GEMM1 without guarding `< 0`.
+        neg = topk_ids < 0
+        topk_weights = topk_weights.masked_fill(neg, 0.0)
+        topk_ids = topk_ids.masked_fill(neg, 0)
 
     if apply_router_weight_on_input:
         _assert_topk1_for_router_weight_on_input(topk_weights)

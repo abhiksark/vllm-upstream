@@ -15,6 +15,7 @@ def _post_expert_finalize_kernel(
     out_ptr,
     expert_ids_ptr,
     expert_map_ptr,
+    HAS_EXPERT_IDS: tl.constexpr,
     HAS_EXPERT_MAP: tl.constexpr,
     stride_ids,
     idx_ptr,
@@ -40,11 +41,13 @@ def _post_expert_finalize_kernel(
     h_mask = offs < H
     tw = tl.load(tw_ptr + t * stride_twt + k, mask=k_mask, other=0.0).to(tl.float32)
     local = k_mask
-    if HAS_EXPERT_MAP:
+    if HAS_EXPERT_IDS:
         expert = tl.load(expert_ids_ptr + t * stride_ids + k, mask=k_mask, other=-1)
-        local = k_mask & (
-            tl.load(expert_map_ptr + expert, mask=k_mask & (expert >= 0), other=-1) >= 0
-        )
+        local = local & (expert >= 0)
+        if HAS_EXPERT_MAP:
+            local = local & (
+                tl.load(expert_map_ptr + expert, mask=local, other=-1) >= 0
+            )
     if PERMUTED:
         row = tl.load(idx_ptr + t * stride_idx + k, mask=k_mask, other=-1)
         local = local & (row >= 0)
@@ -77,6 +80,7 @@ def _post_expert_finalize_loop_kernel(
     out_ptr,
     expert_ids_ptr,
     expert_map_ptr,
+    HAS_EXPERT_IDS: tl.constexpr,
     HAS_EXPERT_MAP: tl.constexpr,
     stride_ids,
     idx_ptr,
@@ -106,7 +110,7 @@ def _post_expert_finalize_loop_kernel(
     x_row = x_ptr + t * stride_xt
     for k in range(K):
         local = tl.full((), True, tl.int1)
-        if HAS_EXPERT_MAP or PER_EXPERT_WEIGHT:
+        if HAS_EXPERT_IDS:
             slot = tl.load(expert_ids_ptr + t * stride_ids + k)
             if HAS_EXPERT_MAP:
                 slot = tl.load(expert_map_ptr + slot, mask=slot >= 0, other=-1)
@@ -159,8 +163,10 @@ def fused_post_expert_finalize(
     to `out.dtype` before weighting.
     """
     per_expert_weight = weight is not None and weight.dim() == 2
+    if topk_ids is not None:
+        assert topk_ids.stride(1) == 1
     if expert_map is not None or per_expert_weight:
-        assert topk_ids is not None and topk_ids.stride(1) == 1
+        assert topk_ids is not None
     if permuted_idx is not None:
         assert permuted_idx.dtype == torch.int32 and permuted_idx.stride(1) == 1
         T, K = permuted_idx.shape
@@ -196,6 +202,7 @@ def fused_post_expert_finalize(
         out,
         topk_ids if topk_ids is not None else topk_weights,
         expert_map if expert_map is not None else topk_weights,
+        topk_ids is not None,
         expert_map is not None,
         topk_ids.stride(0) if topk_ids is not None else 0,
         permuted_idx if permuted_idx is not None else topk_weights,

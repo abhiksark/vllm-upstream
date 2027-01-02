@@ -848,8 +848,6 @@ class AiterW4A16Experts(mk.FusedMoEExpertsModular):
         if self.emulate_mxfp8_activations:
             mxfp8_e4m3_quant_dequant(act, out=act)
         if not self._uses_post_gemm2_hook(num_tokens):
-            # `ep_sort_routing` routes padding (`topk_ids == -1`) to expert 0.
-            local_route = gate_valid.bool() & (topk_ids.reshape(-1) >= 0)
             # GEMM2 does the weighted top-k sum over the local routes.
             output.copy_(
                 moe_gemm_a16w4(
@@ -860,7 +858,7 @@ class AiterW4A16Experts(mk.FusedMoEExpertsModular):
                     routing_data=routing_data,
                     scatter_indx=scatter_indx,
                     gammas=routing_data.gate_scal,
-                    gate_valid=local_route.to(gate_valid.dtype),
+                    gate_valid=gate_valid,
                     backend="triton",
                 )
             )

@@ -9,7 +9,10 @@ from vllm.model_executor.layers.fused_moe.config import RoutingMethodType
 from vllm.model_executor.layers.fused_moe.fused_moe import (
     zero_experts_compute_triton,
 )
-from vllm.model_executor.layers.fused_moe.router.base_router import BaseRouter
+from vllm.model_executor.layers.fused_moe.router.base_router import (
+    BaseRouter,
+    get_moe_padding_mask,
+)
 from vllm.model_executor.layers.fused_moe.router.fused_topk_bias_router import (
     fused_topk_bias,
 )
@@ -87,6 +90,7 @@ class ZeroExpertRouter(BaseRouter):
             num_experts=self.num_logical_experts,
             zero_expert_type=self.zero_expert_type,
             hidden_states=hidden_states,
+            is_padding=get_moe_padding_mask(hidden_states.shape[0]),
         )
 
         # Mask zero expert entries: remap them to a real expert ID with weight 0

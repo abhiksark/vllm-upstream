@@ -876,6 +876,39 @@ def test_aiter_fp8_channel_experts_owns_tkw1_dispatch(topk: int):
 MXFP4_SORT_BACKEND_ENV_CASES = ["opus", "ck", "adaptive", "auto"]
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA or ROCm GPU")
+def test_localize_fused_shared_expert_ids_preserves_sentinel_on_padded_rows():
+    """Rows whose routed prefix is `< 0` keep the EP shared-expert skip sentinel."""
+    from vllm.model_executor.layers.fused_moe.experts import (
+        rocm_aiter_moe as aiter_moe_mod,
+    )
+
+    aiter_moe_mod.init_aiter_topK_meta_data.cache_clear()
+    aiter_moe_mod.aiter_topK_meta_data = None
+    aiter_moe_mod.aiter_topK_ep_shared_cols = 0
+    try:
+        aiter_moe_mod.init_aiter_topK_meta_data(
+            n_routed_experts=16,
+            n_shared_experts=1,
+            top_k=2,
+            tp_rank=0,
+            tp_size=2,
+            max_num_tokens=16,
+            is_EP=True,
+        )
+        gathered_ids = torch.tensor(
+            [[-1, -1, 16, 17], [0, 1, 16, 17], [5, 11, 17, 17]],
+            dtype=torch.int32,
+            device="cuda",
+        )
+        localized = aiter_moe_mod.localize_fused_shared_expert_ids(gathered_ids.clone())
+        assert localized[:, -2:].tolist() == [[17, 17], [17, 17], [16, 17]]
+    finally:
+        aiter_moe_mod.init_aiter_topK_meta_data.cache_clear()
+        aiter_moe_mod.aiter_topK_meta_data = None
+        aiter_moe_mod.aiter_topK_ep_shared_cols = 0
+
+
 def _aiter_mxfp4_sort_backend_worker(
     pgi: ProcessGroupInfo,
     vllm_config: VllmConfig,

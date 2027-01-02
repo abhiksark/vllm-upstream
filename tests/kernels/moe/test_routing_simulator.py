@@ -375,7 +375,9 @@ def test_runner_routes_dp_padding_rows_to_no_expert(monkeypatch, router_masks):
     is_padding = torch.tensor([0, 0, 1, 0, 1, 1], dtype=torch.bool, device="cuda")
     with set_forward_context(None, VllmConfig(), is_padding=is_padding):
         MoERunner._apply_quant_method(runner, hidden, logits, None)
-    _, _, passed_ids = experts.forward_monolithic_routed.call_args.args
+    _, passed_weights, passed_ids = experts.forward_monolithic_routed.call_args.args
     assert passed_ids.dtype == torch.int32
     assert torch.all(passed_ids[is_padding] == -1)
+    if not router_masks:
+        assert torch.all(passed_weights[is_padding] == 0)
     torch.testing.assert_close(passed_ids[~is_padding], expected_ids[~is_padding])

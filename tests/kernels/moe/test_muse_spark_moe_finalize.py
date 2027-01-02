@@ -200,3 +200,37 @@ def test_padding_skips_per_expert_weight():
     ref = _ref_finalize(routed, None, route_weights, 1e-6, False)
     assert (out[-1] == 0).all()
     torch.testing.assert_close(out.float(), ref, rtol=0.02, atol=0.02)
+
+
+@pytest.mark.parametrize("round_routes", [False, True])
+def test_padding_skips_unwritten_routes_without_expert_map(round_routes: bool):
+    """Negative `topk_ids` must mask unwritten route slots even without `expert_map`."""
+    tokens, topk, hidden = 4, 2, 256
+    routed = torch.ones(tokens, topk, hidden, device="cuda", dtype=torch.bfloat16)
+    ids = torch.tensor(
+        [[0, 1], [1, -1], [-1, -1], [2, 3]], dtype=torch.int32, device="cuda"
+    )
+    route_weights = torch.tensor(
+        [[0.5, 0.5], [1.0, 0.0], [0.0, 0.0], [0.25, 0.75]], device="cuda"
+    )
+    routed[ids < 0] = float("nan")
+    gain = torch.ones(hidden, device="cuda", dtype=torch.bfloat16)
+    out = torch.empty(tokens, hidden, device="cuda", dtype=torch.bfloat16)
+    fused_post_expert_finalize(
+        routed,
+        gain,
+        route_weights,
+        1e-6,
+        0.0,
+        False,
+        out,
+        topk_ids=ids,
+        round_routes=round_routes,
+    )
+    clean_routed = routed.masked_fill((ids < 0).unsqueeze(-1), 0.0)
+    ref = _ref_finalize(
+        clean_routed, gain, route_weights, 1e-6, False, gain_center=0.0
+    ).to(out.dtype)
+    assert torch.isfinite(out).all()
+    assert (out[2] == 0).all()
+    torch.testing.assert_close(out, ref, rtol=0.02, atol=0.02)
